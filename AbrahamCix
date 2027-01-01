@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Control de Seguridad / Puerta — Invitaciones Web</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet" />
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-database-compat.js"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: { sans: ['Inter', 'sans-serif'], serif: ['Playfair Display', 'serif'] },
+          colors: {
+            ivory: '#FBF9F5',
+            charcoal: '#1E1D1B',
+            gold: { DEFAULT: '#C5A059', light: '#DFC592', dark: '#9E7B3B' }
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body { background-color: #FBF9F5; color: #1E1D1B; font-family: 'Inter', sans-serif; }
+    .gold-gradient { background: linear-gradient(135deg, #C5A059 0%, #DFC592 50%, #B38D46 100%); }
+    .shadow-soft { box-shadow: 0 10px 30px -10px rgba(30, 29, 27, 0.08); }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- Toast Notifications -->
+  <div id="toast-container" class="fixed top-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full px-4 sm:px-0 pointer-events-none"></div>
+
+  <!-- Banner Exclusivo Seguridad -->
+  <header class="bg-charcoal text-white py-3 px-4 shadow-md sticky top-0 z-40">
+    <div class="max-w-4xl mx-auto flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-xl bg-emerald-600 flex items-center justify-center text-white shadow">
+          <i data-lucide="shield-check" class="w-5 h-5"></i>
+        </div>
+        <div>
+          <h1 class="font-serif text-lg font-bold leading-tight">Control de Acceso</h1>
+          <p class="text-[11px] text-emerald-300 uppercase tracking-wider">Solo Seguridad / Puerta</p>
+        </div>
+      </div>
+      <div class="flex items-center gap-2 text-xs bg-white/10 px-3 py-1.5 rounded-full">
+        <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse" id="cloud-dot"></span>
+        <span id="cloud-text">Conectando...</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-6">
+    <section id="view-security" class="space-y-4"></section>
+  </main>
+
+  <footer class="bg-white border-t border-stone-200 py-4 text-center text-xs text-stone-500">
+    <p>&copy; 2026 <strong class="text-charcoal">Invitaciones Web</strong> — Control de Seguridad en Tiempo Real.</p>
+  </footer>
+
+  <script>
+    const FIREBASE_DB_URL = 'https://abrahamsir-cix-default-rtdb.firebaseio.com';
+    // OPCIONAL: Pega aquí el ID exacto del evento (ej. 'evt-1798761539927') para que este link
+    // sea 100% exclusivo de un solo evento.
+    const FIXED_EVENT_ID = '';
+    let db = null;
+    let firebaseReady = false;
+    let state = { activeEventId: '', events: [] };
+    let unlockedEventId = FIXED_EVENT_ID || '';
+    let securityActiveGuestId = null;
+    let html5QrScanner = null;
+    let isCameraActive = false;
+
+    function setCloudStatus(ok, text) {
+      const dot = document.getElementById('cloud-dot');
+      const label = document.getElementById('cloud-text');
+      if (dot) dot.className = 'w-2 h-2 rounded-full ' + (ok ? 'bg-emerald-400' : 'bg-amber-400');
+      if (label) label.textContent = text;
+    }
+
+    function escapeHtml(str) {
+      return String(str || '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+    }
+
+    function showToast(msg, type = 'info') {
+      const container = document.getElementById('toast-container');
+      if (!container) return;
+      const el = document.createElement('div');
+      const colors = { success: 'bg-emerald-600 text-white', error: 'bg-red-600 text-white', info: 'bg-charcoal text-white', warning: 'bg-amber-600 text-white' };
+      el.className = `${colors[type] || colors.info} px-4 py-3 rounded-xl shadow-lg text-sm font-medium pointer-events-auto transition-all`;
+      el.textContent = msg;
+      container.appendChild(el);
+      setTimeout(() => { el.style.opacity = '0'; setTimeout(() => el.remove(), 300); }, 3000);
+    }
+
+    function getActiveEvent() {
+      if (!state.events || !state.events.length) return null;
+      if (FIXED_EVENT_ID) {
+        return state.events.find(e => e.id === FIXED_EVENT_ID) || null;
+      }
+      if (!unlockedEventId) return null;
+      return state.events.find(e => e.id === unlockedEventId) || null;
+    }
+
+    function unlockEventByCode(e) {
+      e.preventDefault();
+      const input = (document.getElementById('sec-access-code')?.value || '').trim().toUpperCase();
+      if (!input) return;
+      const found = (state.events || []).find(ev => (ev.accessCode || '').toUpperCase() === input || ev.id.toUpperCase() === input);
+      if (!found) {
+        showToast('Código incorrecto. Verifica el código del evento.', 'error');
+        return;
+      }
+      unlockedEventId = found.id;
+      securityActiveGuestId = null;
+      renderSecurityView();
+      showToast(`Seguridad activa para: ${found.name}`, 'success');
+    }
+
+    function lockEvent() {
+      stopQrCamera();
+      unlockedEventId = '';
+      securityActiveGuestId = null;
+      renderSecurityView();
+    }
+
+    function saveState() {
+      if (firebaseReady && db) {
+        db.ref('invitaciones_web').set(state).catch(err => console.warn('Error Firebase:', err));
+      }
+    }
+
+    function getGuestCheckInStatus(g) {
+      const list = Array.isArray(g.attendees) ? g.attendees : [];
+      const total = list.length || (Number(g.passes) || 1);
+      const entered = list.filter(a => a.checkedIn).length;
+      if (entered === 0) return { label: 'PENDIENTE', cls: 'bg-stone-100 text-stone-600' };
+      if (entered < total) return { label: `PARCIAL (${entered}/${total})`, cls: 'bg-amber-100 text-amber-800' };
+      return { label: `COMPLETO (${entered}/${total})`, cls: 'bg-emerald-100 text-emerald-800' };
+    }
+
+    function toggleQrCamera() {
+      if (isCameraActive) stopQrCamera();
+      else startQrCamera();
+    }
+
+    function startQrCamera() {
+      const readerDiv = document.getElementById('qr-reader');
+      if (!readerDiv || typeof Html5Qrcode === 'undefined') {
+        showToast('No se pudo cargar el escáner de cámara', 'error');
+        return;
+      }
+      readerDiv.classList.remove('hidden');
+      try {
+        html5QrScanner = new Html5Qrcode('qr-reader');
+        isCameraActive = true;
+        updateCameraBtnUI();
+        html5QrScanner.start(
+          { facingMode: 'environment' },
+          { fps: 10, qrbox: { width: 220, height: 220 } },
+          (decodedText) => {
+            const cleanCode = decodedText.trim();
+            stopQrCamera();
+            const input = document.getElementById('sec-search-input');
+            if (input) input.value = cleanCode;
+            simulateScan(cleanCode);
+          },
+          () => {}
+        ).catch(() => {
+          isCameraActive = false;
+          readerDiv.classList.add('hidden');
+          updateCameraBtnUI();
+          showToast('Google Sites bloqueó la cámara en vivo. Usa el botón "Foto QR (Celular)".', 'warning');
+        });
+      } catch (e) {
+        isCameraActive = false;
+        readerDiv.classList.add('hidden');
+        updateCameraBtnUI();
+      }
+    }
+
+    function scanQrFromFile(event) {
+      const file = event.target.files && event.target.files[0];
+      if (!file) return;
+      if (typeof Html5Qrcode === 'undefined') {
+        showToast('Escáner QR no disponible', 'error');
+        return;
+      }
+      showToast('Leyendo código QR de la foto...', 'info');
+      const fileScanner = new Html5Qrcode('qr-reader-file');
+      fileScanner.scanFile(file, true)
+        .then((decodedText) => {
+          const cleanCode = decodedText.trim();
+          const input = document.getElementById('sec-search-input');
+          if (input) input.value = cleanCode;
+          simulateScan(cleanCode);
+        })
+        .catch(() => {
+          showToast('No se detectó un QR claro en la foto. Acércate un poco más o busca por DNI.', 'error');
+        })
+        .finally(() => {
+          event.target.value = '';
+        });
+    }
+
+    function stopQrCamera() {
+      const readerDiv = document.getElementById('qr-reader');
+      if (html5QrScanner && isCameraActive) {
+        html5QrScanner.stop().then(() => {
+          try { html5QrScanner.clear(); } catch (e) {}
+          html5QrScanner = null;
+          isCameraActive = false;
+          if (readerDiv) readerDiv.classList.add('hidden');
+          updateCameraBtnUI();
+        }).catch(() => {
+          isCameraActive = false;
+          if (readerDiv) readerDiv.classList.add('hidden');
+          updateCameraBtnUI();
+        });
+      } else {
+        isCameraActive = false;
+        if (readerDiv) readerDiv.classList.add('hidden');
+        updateCameraBtnUI();
+      }
+    }
+
+    function updateCameraBtnUI() {
+      const btn = document.getElementById('btn-toggle-camera');
+      if (!btn) return;
+      if (isCameraActive) {
+        btn.className = 'w-full sm:w-auto px-5 py-2.5 rounded-xl bg-red-600 text-white text-sm font-semibold hover:bg-red-700 transition flex items-center justify-center gap-2';
+        btn.innerHTML = `<i data-lucide="camera-off" class="w-4 h-4"></i> Cerrar Cámara`;
+      } else {
+        btn.className = 'w-full sm:w-auto px-5 py-2.5 rounded-xl bg-charcoal text-white text-sm font-semibold hover:bg-stone-800 transition flex items-center justify-center gap-2';
+        btn.innerHTML = `<i data-lucide="camera" class="w-4 h-4 text-gold"></i> Escanear QR con Cámara`;
+      }
+      if (window.lucide) lucide.createIcons();
+    }
+
+    function searchSecurityGuest() {
+      const evt = getActiveEvent();
+      if (!evt) return;
+      const q = (document.getElementById('sec-search-input')?.value || '').trim().toLowerCase();
+      if (!q) { securityActiveGuestId = null; renderSecurityView(); return; }
+      const found = (evt.guests || []).find(g =>
+        g.qrCode.toLowerCase() === q ||
+        (g.dni || '').toLowerCase() === q ||
+        g.name.toLowerCase().includes(q) ||
+        (g.attendees || []).some(a => (a.dni || '').toLowerCase() === q || a.name.toLowerCase().includes(q))
+      );
+      if (found) { securityActiveGuestId = found.id; showToast(`Pase encontrado: ${found.name}`, 'success'); }
+      else { securityActiveGuestId = null; showToast('No se encontró ningún invitado con ese QR o DNI', 'error'); }
+      renderSecurityView();
+    }
+
+    function simulateScan(qrCode) {
+      const evt = getActiveEvent();
+      if (!evt) return;
+      const g = (evt.guests || []).find(x => x.qrCode.toLowerCase() === qrCode.toLowerCase());
+      if (g) { securityActiveGuestId = g.id; renderSecurityView(); showToast(`QR escaneado: ${g.qrCode}`, 'info'); }
+      else showToast('Código QR no encontrado en este evento', 'error');
+    }
+
+    function confirmSelectedCheckIn(guestId) {
+      const evt = getActiveEvent();
+      if (!evt) return;
+      const g = (evt.guests || []).find(x => x.id === guestId);
+      if (!g || !Array.isArray(g.attendees)) return;
+      const timeStr = new Date().toTimeString().substring(0, 5);
+      let count = 0;
+      g.attendees.forEach((a, idx) => {
+        const cb = document.getElementById(`sec-att-cb-${idx}`);
+        if (cb && cb.checked && !a.checkedIn) { a.checkedIn = true; a.checkInTime = timeStr; count++; }
+      });
+      if (count === 0) { showToast('Selecciona al menos una persona pendiente', 'warning'); return; }
+      saveState();
+      renderSecurityView();
+      showToast(`Check-in registrado para ${count} persona(s)`, 'success');
+    }
+
+    function checkInAllRemaining(guestId) {
+      const evt = getActiveEvent();
+      if (!evt) return;
+      const g = (evt.guests || []).find(x => x.id === guestId);
+      if (!g || !Array.isArray(g.attendees)) return;
+      const timeStr = new Date().toTimeString().substring(0, 5);
+      let count = 0;
+      g.attendees.forEach(a => { if (!a.checkedIn) { a.checkedIn = true; a.checkInTime = timeStr; count++; } });
+      if (count > 0) { saveState(); renderSecurityView(); showToast(`Ingreso completo (${count})`, 'success'); }
+    }
+
+    function renderSecurityView() {
+      const container = document.getElementById('view-security');
+      if (!container) return;
+      if (!state.events || !state.events.length) {
+        container.innerHTML = `<div class="bg-white rounded-2xl p-10 text-center text-stone-500 shadow-soft border border-stone-200">Cargando eventos desde la nube...</div>`;
+        return;
+      }
+      const evt = getActiveEvent();
+      if (!evt) {
+        container.innerHTML = `
+          <div class="max-w-md mx-auto mt-10 bg-white rounded-3xl p-8 shadow-soft border border-stone-200 text-center space-y-5">
+            <div class="w-14 h-14 rounded-2xl bg-emerald-600 text-white flex items-center justify-center mx-auto shadow">
+              <i data-lucide="shield-check" class="w-7 h-7"></i>
+            </div>
+            <div>
+              <h2 class="font-serif text-2xl font-bold text-charcoal">Acceso Seguridad</h2>
+              <p class="text-xs text-stone-500 mt-1">Ingresa el <strong>código del evento</strong> para activar el escáner QR y el buscador por DNI.</p>
+            </div>
+            <form onsubmit="unlockEventByCode(event)" class="space-y-3 text-left">
+              <input type="text" id="sec-access-code" required placeholder="Ej. BODA26" class="w-full px-4 py-3 rounded-xl border border-stone-300 text-center text-lg font-mono font-bold uppercase tracking-widest focus:ring-2 focus:ring-emerald-500 outline-none" />
+              <button type="submit" class="w-full py-3 rounded-xl bg-emerald-600 text-white text-sm font-bold shadow hover:bg-emerald-700 transition">Ingresar al Control</button>
+            </form>
+          </div>
+        `;
+        if (window.lucide) lucide.createIcons();
+        return;
+      }
+      const activeGuest = (evt.guests || []).find(g => g.id === securityActiveGuestId);
+      const st = activeGuest ? getGuestCheckInStatus(activeGuest) : null;
+
+      container.innerHTML = `
+        <div class="bg-white rounded-2xl p-5 shadow-soft border border-stone-200 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 class="font-serif text-xl font-bold flex items-center gap-2">
+              <i data-lucide="scan-line" class="w-5 h-5 text-emerald-600"></i> ${escapeHtml(evt.name)}
+            </h2>
+            ${!FIXED_EVENT_ID ? `<button onclick="lockEvent()" class="px-3 py-1.5 rounded-lg bg-stone-100 text-stone-600 text-xs font-semibold hover:bg-stone-200">Cambiar Evento</button>` : ''}
+          </div>
+
+          <div class="flex flex-col sm:flex-row gap-2">
+            <label class="w-full sm:w-auto px-5 py-2.5 rounded-xl gold-gradient text-charcoal text-sm font-bold hover:opacity-95 transition flex items-center justify-center gap-2 cursor-pointer shadow">
+              <i data-lucide="camera" class="w-4 h-4"></i> Foto QR (Celular)
+              <input type="file" accept="image/*" capture="environment" onchange="scanQrFromFile(event)" class="hidden" />
+            </label>
+            <button type="button" id="btn-toggle-camera" onclick="toggleQrCamera()" class="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-charcoal text-white text-xs sm:text-sm font-semibold hover:bg-stone-800 transition flex items-center justify-center gap-2">
+              <i data-lucide="video" class="w-4 h-4 text-gold"></i> Cámara en Vivo
+            </button>
+            <div class="flex-1 flex gap-2">
+              <input type="text" id="sec-search-input" onkeydown="if(event.key==='Enter') searchSecurityGuest();" placeholder="Ingresa DNI / nombre / código QR..." class="flex-1 px-4 py-2.5 rounded-xl border border-stone-300 text-sm focus:ring-2 focus:ring-emerald-500 outline-none" />
+              <button onclick="searchSecurityGuest()" class="px-5 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700">Buscar</button>
+            </div>
+          </div>
+
+          <div id="qr-reader" class="hidden w-full max-w-sm mx-auto rounded-2xl overflow-hidden border-2 border-emerald-500 bg-black"></div>
+          <div id="qr-reader-file" class="hidden"></div>
+        </div>
+
+        ${activeGuest ? `
+          <div class="bg-white rounded-2xl p-6 shadow-soft border border-stone-200 space-y-4">
+            <div class="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <span class="px-2.5 py-1 rounded-full text-xs font-bold ${st.cls}">${st.label}</span>
+                <h3 class="font-serif text-2xl font-bold mt-2">${escapeHtml(activeGuest.name)}</h3>
+                <p class="text-xs text-stone-500 font-mono">${escapeHtml(activeGuest.qrCode)} • ${activeGuest.passes} pase(s)</p>
+              </div>
+              <div class="bg-charcoal text-white px-5 py-3 rounded-2xl text-center">
+                <p class="text-[10px] text-gold-light uppercase tracking-wider">Mesa</p>
+                <p class="text-xl font-bold">${escapeHtml(activeGuest.table)}</p>
+              </div>
+            </div>
+
+            <div class="space-y-2">
+              <p class="text-xs font-bold text-stone-600 uppercase">Marca quiénes están ingresando ahora:</p>
+              ${(activeGuest.attendees || []).length > 0 ? activeGuest.attendees.map((a, idx) => `
+                <label class="flex items-center justify-between p-3 rounded-xl border ${a.checkedIn ? 'bg-emerald-50 border-emerald-200' : 'bg-ivory border-stone-200 cursor-pointer'}">
+                  <div class="flex items-center gap-3">
+                    <input type="checkbox" id="sec-att-cb-${idx}" ${a.checkedIn ? 'checked disabled' : ''} class="w-4 h-4 accent-emerald-600" />
+                    <div>
+                      <p class="text-sm font-semibold ${a.checkedIn ? 'text-emerald-900' : 'text-charcoal'}">${escapeHtml(a.name)}</p>
+                      <p class="text-[11px] text-stone-500">DNI: ${escapeHtml(a.dni || 'No registrado')}</p>
+                    </div>
+                  </div>
+                  <span class="text-xs font-semibold ${a.checkedIn ? 'text-emerald-700' : 'text-stone-400'}">
+                    ${a.checkedIn ? `Ingresó ${a.checkInTime || ''}` : 'Pendiente'}
+                  </span>
+                </label>
+              `).join('') : `<p class="text-sm text-amber-700 bg-amber-50 p-3 rounded-xl">Este invitado aún no ha completado su registro en línea.</p>`}
+            </div>
+
+            ${(activeGuest.attendees || []).some(a => !a.checkedIn) ? `
+              <div class="flex flex-wrap gap-2 pt-2">
+                <button onclick="confirmSelectedCheckIn('${activeGuest.id}')" class="flex-1 py-3 rounded-xl bg-emerald-600 text-white text-sm font-bold hover:bg-emerald-700">Confirmar Ingreso Seleccionados</button>
+                <button onclick="checkInAllRemaining('${activeGuest.id}')" class="px-4 py-3 rounded-xl bg-charcoal text-white text-sm font-semibold hover:bg-stone-800">Ingresar Todos</button>
+              </div>
+            ` : ''}
+          </div>
+        ` : ''}
+      `;
+      if (window.lucide) lucide.createIcons();
+    }
+
+    window.onload = function() {
+      renderSecurityView();
+      try {
+        if (!firebase.apps.length) firebase.initializeApp({ databaseURL: FIREBASE_DB_URL });
+        db = firebase.database();
+        firebaseReady = true;
+        db.ref('invitaciones_web').on('value', (snap) => {
+          const data = snap.val();
+          if (data && typeof data === 'object') {
+            state = { activeEventId: data.activeEventId || '', events: Array.isArray(data.events) ? data.events : [] };
+            if (state.events.length > 0 && !state.events.find(e => e.id === state.activeEventId)) state.activeEventId = state.events[0].id;
+            setCloudStatus(true, 'Nube Sincronizada');
+            renderSecurityView();
+          }
+        }, () => setCloudStatus(false, 'Error de conexión'));
+      } catch (e) { setCloudStatus(false, 'Sin conexión'); }
+    };
+  </script>
+</body>
+</html>
